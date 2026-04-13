@@ -55,6 +55,17 @@ pub enum AppEvent {
   ToggleKeymapWindow,
 
   SendKey { key: Key },
+
+  /// Split the focused pane with a vertical divider (left | right).
+  SplitPaneV,
+  /// Split the focused pane with a horizontal divider (top / bottom).
+  SplitPaneH,
+  /// Move focus to the next pane (wraps around).
+  FocusNextPane,
+  /// Move focus to the previous pane (wraps around).
+  FocusPrevPane,
+  /// Close the focused pane (no-op when only one pane is open).
+  ClosePane,
 }
 
 
@@ -108,6 +119,11 @@ impl AppEvent {
       AppEvent::CopyModeCopy => "Copy selected text".to_string(),
       AppEvent::ToggleKeymapWindow => "Toggle help".to_string(),
       AppEvent::SendKey { key } => format!("Send {} key", key.to_string()),
+      AppEvent::SplitPaneV => "Split pane vertically".to_string(),
+      AppEvent::SplitPaneH => "Split pane horizontally".to_string(),
+      AppEvent::FocusNextPane => "Focus next pane".to_string(),
+      AppEvent::FocusPrevPane => "Focus previous pane".to_string(),
+      AppEvent::ClosePane => "Close pane".to_string(),
     }
   }
 }

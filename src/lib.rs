@@ -15,6 +15,7 @@ mod keymap;
 mod lualib;
 mod modal;
 pub mod mprocs;
+mod pane;
 mod package_json;
 mod proc;
 mod proc_log_config;

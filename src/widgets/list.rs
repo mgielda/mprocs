@@ -15,6 +15,12 @@ impl ListState {
   pub fn fit(&mut self, area: Rect, count: usize) {
     self.count = count as i32;
     self.height = area.height as i32;
+    if self.count <= 0 {
+      self.selected = 0;
+      self.top_index = 0;
+      return;
+    }
+    self.selected = self.selected.clamp(0, self.count - 1);
     self.autoscroll();
     // let bottom_gap = self.top_index + area.height - items.len();
     // if bottom_gap > 0 {
@@ -52,6 +58,11 @@ impl ListState {
   }
 
   pub fn select(&mut self, index: usize) {
+    if self.count <= 0 {
+      self.selected = 0;
+      self.top_index = 0;
+      return;
+    }
     let index = index as i32;
     self.selected = index.min(self.count - 1);
     self.autoscroll();
@@ -64,6 +75,6 @@ impl ListState {
   }
 
   pub fn selected(&self) -> usize {
-    self.selected as usize
+    self.selected.max(0) as usize
   }
 }

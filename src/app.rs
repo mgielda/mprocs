@@ -20,6 +20,7 @@ use crate::{
     quit::QuitModal, remove_proc::RemoveProcModal,
     rename_proc::RenameProcModal,
   },
+  pane::{PaneTree, SplitDir},
   proc::{
     msg::ProcMsg,
     proc::launch_proc,
@@ -76,6 +77,9 @@ pub struct App {
 
   screen_size: Size,
   clients: Vec<ClientHandle>,
+  /// Last terminal size sent to each process (keyed by TaskId).
+  /// Used to avoid redundant resize messages.
+  last_pane_sizes: HashMap<TaskId, Size>,
 }
 
 impl App {
@@ -142,34 +146,49 @@ impl App {
   async fn main_loop(mut self) -> anyhow::Result<()> {
     self.pc.send(KernelCommand::ListenTaskUpdates);
 
-    self.start_procs(Rect {
-      x: 0,
-      y: 0,
-      width: self.screen_size.width,
-      height: self.screen_size.height,
-    })?;
-
     let mut render_needed = true;
-    let mut last_term_size = self.get_layout().term_area().size();
 
     let mut command_buf = Vec::new();
 
     loop {
       let layout = self.get_layout();
 
-      let term_size = layout.term_area().size();
-      if term_size != last_term_size {
-        for proc_handle in &mut self.state.procs {
-          self.pc.send(KernelCommand::TaskCmd(
-            proc_handle.id(),
-            TaskCmd::msg(ProcMsg::Resize {
-              w: term_size.width,
-              h: term_size.height,
-            }),
-          ));
-        }
+      // ── Per-pane resize ────────────────────────────────────────────────
+      // In zoom mode we only display the focused pane; in normal mode we
+      // display all panes.  Send Resize to each visible process whenever its
+      // pane's inner content area changes.
+      {
+        let zoom = self.state.scope.is_zoomed();
+        let pane_rects = if zoom {
+          // Single pane fills the whole term rect
+          let focused_id = self.state.pane_tree.focused;
+          let proc_id = self.state.pane_tree.focused_proc_id();
+          vec![(focused_id, proc_id, layout.term)]
+        } else {
+          self.state.pane_tree.compute_pane_rects(layout.term)
+        };
 
-        last_term_size = term_size;
+        let mut resized: std::collections::HashSet<TaskId> =
+          std::collections::HashSet::new();
+        for &(_, proc_id, pane_rect) in &pane_rects {
+          if let Some(task_id) = proc_id {
+            if resized.contains(&task_id) {
+              continue;
+            }
+            let size = pane_rect.inner(1).size();
+            if self.last_pane_sizes.get(&task_id).copied() != Some(size) {
+              self.pc.send(KernelCommand::TaskCmd(
+                task_id,
+                TaskCmd::msg(ProcMsg::Resize {
+                  w: size.width,
+                  h: size.height,
+                }),
+              ));
+              self.last_pane_sizes.insert(task_id, size);
+            }
+            resized.insert(task_id);
+          }
+        }
       }
 
       if render_needed && self.clients.len() > 0 {
@@ -182,7 +201,30 @@ impl App {
         let config = &mut self.config;
         let keymap = &self.keymap;
         render_procs(layout.procs.into(), grid, state, config);
-        render_term(layout.term, grid, state);
+
+        // ── Render terminal pane(s) ──────────────────────────────────────
+        let is_term_active =
+          matches!(state.scope, Scope::Term | Scope::TermZoom);
+        let zoom = state.scope.is_zoomed();
+
+        if zoom {
+          // Zoom: single focused pane fills the whole term rect
+          let proc_id = state.pane_tree.focused_proc_id();
+          let proc =
+            proc_id.and_then(|id| state.procs.iter().find(|p| p.id() == id));
+          render_term(layout.term, grid, proc, is_term_active);
+        } else {
+          let focused_pane = state.pane_tree.focused;
+          let pane_rects =
+            state.pane_tree.compute_pane_rects(layout.term);
+          for &(pane_id, proc_id, rect) in &pane_rects {
+            let proc = proc_id
+              .and_then(|id| state.procs.iter().find(|p| p.id() == id));
+            let active = is_term_active && pane_id == focused_pane;
+            render_term(rect, grid, proc, active);
+          }
+        }
+
         render_keymap(layout.keymap.into(), grid, state, keymap);
         render_zoom_tip(layout.zoom_banner.into(), grid, keymap);
 
@@ -260,7 +302,24 @@ impl App {
 
     self.state.procs.append(&mut procs);
 
+    // Point the initial (single) pane at the first process.
+    if let Some(first) = self.state.procs.first() {
+      let first_id = first.id();
+      self.state.pane_tree.set_focused_proc(first_id);
+    }
+
     Ok(())
+  }
+
+  /// Apply a declarative layout from the config file (if present).
+  /// Must be called after `start_procs`.
+  fn init_layout_from_config(&mut self) {
+    if let Some(layout) = self.config.layout.clone() {
+      if let Some(tree) = layout.to_pane_tree(&self.state.procs) {
+        self.state.pane_tree = tree;
+        self.state.sync_list_to_focused_pane();
+      }
+    }
   }
 
   fn handle_server_message(
@@ -364,13 +423,53 @@ impl App {
           mouse_event.x as u16,
           mouse_event.y as u16,
         ) {
+          // On any click inside the term area, check which pane was hit and
+          // switch focus to it.
+          if let MouseEventKind::Down(_) = mouse_event.kind {
+            let mx = mouse_event.x as u16;
+            let my = mouse_event.y as u16;
+            let pane_rects =
+              self.state.pane_tree.compute_pane_rects(layout.term);
+            if let Some(&(pane_id, proc_id, _)) = pane_rects
+              .iter()
+              .find(|&&(_, _, r)| term_check_hit(r, mx, my))
+            {
+              if pane_id != self.state.pane_tree.focused {
+                self.state.pane_tree.focused = pane_id;
+                if let Some(task_id) = proc_id {
+                  if let Some(idx) =
+                    self.state.procs.iter().position(|p| p.id() == task_id)
+                  {
+                    self.state.procs_list.select(idx);
+                    if let Some(p) = self.state.procs.get_mut(idx) {
+                      p.focus();
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Compute the content area of the focused pane for mouse translation.
+          let focused_pane_content = {
+            let focused = self.state.pane_tree.focused;
+            self
+              .state
+              .pane_tree
+              .compute_pane_rects(layout.term)
+              .into_iter()
+              .find(|&(id, _, _)| id == focused)
+              .map(|(_, _, r)| r.inner(1))
+              .unwrap_or_else(|| layout.term_area())
+          };
+
           if let (Scope::Procs, MouseEventKind::Down(_)) =
             (self.state.scope, mouse_event.kind)
           {
             self.state.scope = Scope::Term
           }
           if let Some(proc) = self.state.get_current_proc_mut() {
-            let local_event = mouse_event.translate(layout.term_area());
+            let local_event = mouse_event.translate(focused_pane_content);
 
             proc.copy_mode = match std::mem::take(&mut proc.copy_mode) {
               CopyMode::None(pos) => {
@@ -922,6 +1021,34 @@ impl App {
           ));
         }
       }
+
+      // ── Pane management ─────────────────────────────────────────────────
+      AppEvent::SplitPaneV => {
+        self.state.pane_tree.split(SplitDir::Vertical);
+        // New pane is now focused; sync the procs list selection.
+        self.state.sync_list_to_focused_pane();
+        loop_action.render();
+      }
+      AppEvent::SplitPaneH => {
+        self.state.pane_tree.split(SplitDir::Horizontal);
+        self.state.sync_list_to_focused_pane();
+        loop_action.render();
+      }
+      AppEvent::FocusNextPane => {
+        self.state.pane_tree.focus_next();
+        self.state.sync_list_to_focused_pane();
+        loop_action.render();
+      }
+      AppEvent::FocusPrevPane => {
+        self.state.pane_tree.focus_prev();
+        self.state.sync_list_to_focused_pane();
+        loop_action.render();
+      }
+      AppEvent::ClosePane => {
+        self.state.pane_tree.close_focused();
+        self.state.sync_list_to_focused_pane();
+        loop_action.render();
+      }
     }
   }
 
@@ -1215,6 +1342,7 @@ pub async fn server_main(
     scope: Scope::Procs,
     procs: Vec::new(),
     procs_list: ListState::default(),
+    pane_tree: PaneTree::new(None),
     hide_keymap_window: config.hide_keymap_window,
 
     quitting: false,
@@ -1226,7 +1354,7 @@ pub async fn server_main(
   };
   let scrollback_len = config.scrollback_len;
 
-  let app = App {
+  let mut app = App {
     config,
     keymap,
     state,
@@ -1237,7 +1365,14 @@ pub async fn server_main(
 
     screen_size: size,
     clients: Vec::new(),
+    last_pane_sizes: HashMap::new(),
   };
+
+  // start_procs also assigns pane_tree's first proc once procs exist
+  let initial_rect = Rect::new(0, 0, size.width, size.height);
+  app.start_procs(initial_rect)?;
+  // Apply declarative layout from config (if specified)
+  app.init_layout_from_config();
 
   if let Some(event) = app.config.on_init.clone() {
     app.pc.send_self_custom(event);

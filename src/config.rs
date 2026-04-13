@@ -7,6 +7,7 @@ use serde_yaml::Value;
 
 use crate::{
   event::AppEvent,
+  pane::LayoutConfig,
   proc::StopSignal,
   proc_log_config::LogConfig,
   process::process_spec::ProcessSpec,
@@ -44,6 +45,8 @@ pub struct Config {
   pub on_init: Option<AppEvent>,
   pub on_all_finished: Option<AppEvent>,
   pub proc_log: Option<LogConfig>,
+  /// Declarative pane layout loaded from `layout:` in the config file.
+  pub layout: Option<LayoutConfig>,
 }
 
 impl Config {
@@ -106,6 +109,12 @@ impl Config {
       }
     };
 
+    let layout = if let Some(val) = config.get(&Value::from("layout")) {
+      Some(serde_yaml::from_value(val.raw().clone())?)
+    } else {
+      None
+    };
+
     let config = Config {
       procs,
       server,
@@ -118,6 +127,7 @@ impl Config {
       on_init: None,
       on_all_finished,
       proc_log,
+      layout,
     };
 
     Ok(config)
@@ -136,6 +146,7 @@ impl Config {
       on_init: None,
       on_all_finished: settings.on_all_finished.clone(),
       proc_log: settings.proc_log.clone(),
+      layout: None,
     })
   }
 }

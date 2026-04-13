@@ -268,6 +268,26 @@ impl Settings {
       AppEvent::CopyModeEnter,
     );
 
+    // Pane focus management.
+    // Tab cycles to the next pane from either process-list or terminal scope.
+    s.keymap_add_p(
+      Key::new(KeyCode::Tab, KeyMods::NONE),
+      AppEvent::FocusNextPane,
+    );
+    s.keymap_add_t(
+      Key::new(KeyCode::Tab, KeyMods::NONE),
+      AppEvent::FocusNextPane,
+    );
+    // BackTab is emitted as Shift+Tab on terminals that support it.
+    s.keymap_add_p(
+      Key::new(KeyCode::Tab, KeyMods::SHIFT),
+      AppEvent::FocusPrevPane,
+    );
+    s.keymap_add_t(
+      Key::new(KeyCode::Tab, KeyMods::SHIFT),
+      AppEvent::FocusPrevPane,
+    );
+
     for i in 0..8 {
       let char = char::from_digit(i + 1, 10).unwrap();
       s.keymap_add_p(

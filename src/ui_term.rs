@@ -1,35 +1,50 @@
 use crate::{
-  proc::{view::ProcViewFrame, CopyMode, Pos},
-  state::{Scope, State},
+  proc::{view::ProcView, view::ProcViewFrame, CopyMode, Pos},
   term::{attrs::Attrs, grid::Rect, Color, Grid, Screen},
 };
 
-pub fn render_term(area: Rect, grid: &mut Grid, state: &mut State) {
+/// Render a single terminal pane.
+///
+/// * `area`    – the outer rect for this pane (includes the border).
+/// * `grid`    – the drawing surface.
+/// * `proc`    – the process whose output is displayed (None = empty pane).
+/// * `active`  – draw with a thick border and show the cursor.
+///               Should be true only for the focused pane when the terminal
+///               scope is active.
+pub fn render_term(
+  area: Rect,
+  grid: &mut Grid,
+  proc: Option<&ProcView>,
+  active: bool,
+) {
   if area.width < 3 || area.height < 3 {
     return;
   }
 
-  let active = match state.scope {
-    Scope::Procs => false,
-    Scope::Term | Scope::TermZoom => true,
-  };
-
-  if let Some(proc) = state.get_current_proc() {
-    let border_type = match active {
-      true => crate::term::grid::BorderType::Thick,
-      false => crate::term::grid::BorderType::Plain,
+  if let Some(proc) = proc {
+    let border_type = if active {
+      crate::term::grid::BorderType::Thick
+    } else {
+      crate::term::grid::BorderType::Plain
     };
     grid.draw_block(area, border_type, crate::term::attrs::Attrs::default());
 
+    // ── top bar ─────────────────────────────────────────────────────────
     let mut top_line = Rect {
       x: area.x + 1,
       y: area.y,
       width: area.width - 2,
       height: 1,
     };
-    let r =
-      grid.draw_text(top_line, "Terminal", Attrs::default().set_bold(active));
+    // Proc name
+    let r = grid.draw_text(
+      top_line,
+      proc.name(),
+      Attrs::default().set_bold(active),
+    );
     top_line = top_line.move_left(r.width as i32);
+
+    // Copy-mode badge
     match proc.copy_mode() {
       CopyMode::None(_) => (),
       CopyMode::Active(_, _, _) => {
@@ -50,6 +65,7 @@ pub fn render_term(area: Rect, grid: &mut Grid, state: &mut State) {
     match &proc.lock_view() {
       ProcViewFrame::Empty => (),
       ProcViewFrame::Vt(vt) => {
+        // VT title (e.g. set by the running program via OSC escape)
         let title = vt.screen().title();
         if !title.is_empty() {
           let r = grid.draw_text(top_line, " ", Attrs::default());
@@ -62,6 +78,7 @@ pub fn render_term(area: Rect, grid: &mut Grid, state: &mut State) {
           top_line = top_line.move_left(r.width as i32);
           let _r = grid.draw_text(top_line, " ", Attrs::default());
         }
+
         let (screen, cursor) = match proc.copy_mode() {
           CopyMode::None(_) => {
             let screen = vt.screen();
@@ -98,6 +115,13 @@ pub fn render_term(area: Rect, grid: &mut Grid, state: &mut State) {
         }
       }
     }
+  } else {
+    // Empty pane – draw a plain border with no content.
+    grid.draw_block(
+      area,
+      crate::term::grid::BorderType::Plain,
+      crate::term::attrs::Attrs::default(),
+    );
   }
 }
 
